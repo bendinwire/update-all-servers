@@ -70,6 +70,10 @@ cat <<'EOF'
 if command -v brew >/dev/null 2>&1; then
   echo ""
   echo "🛍️ Checking App Store apps..."
+  # mas prints a 5-line "not indexed in Spotlight / Indexing now" warning for
+  # every App Store app it finds unindexed — on some Macs, every app, every run.
+  # It's harmless (mas indexes them itself), so keep it out of the report.
+  mas_quiet() { grep -vE 'not indexed in Spotlight|Indexing now; will likely complete|MAS_NO_AUTO_INDEX' | cat -s; }
   if ! command -v mas >/dev/null 2>&1; then
     echo "Installing mas..."
     brew install mas >/tmp/mas-install.log 2>&1 || echo "⚠️ mas install failed. See /tmp/mas-install.log"
@@ -80,14 +84,17 @@ if command -v brew >/dev/null 2>&1; then
     mas_n=$(grep -cE '^ *[0-9]+ ' /tmp/mas-outdated.log)
     if [ "$mas_rc" -ne 0 ]; then
       echo "⚠️ mas outdated failed:"
-      cat /tmp/mas-outdated.log
+      mas_quiet </tmp/mas-outdated.log
     elif [ "$mas_n" -eq 0 ]; then
       echo "No App Store updates."
     else
-      cat /tmp/mas-outdated.log
+      mas_quiet </tmp/mas-outdated.log
       mas_bin=$(command -v mas)
       if sudo -n -l "$mas_bin" upgrade >/dev/null 2>&1; then
-        sudo -n "$mas_bin" upgrade || echo "⚠️ mas upgrade failed"
+        sudo -n "$mas_bin" upgrade >/tmp/mas-upgrade.log 2>&1
+        mas_up_rc=$?
+        mas_quiet </tmp/mas-upgrade.log
+        [ "$mas_up_rc" -eq 0 ] || echo "⚠️ mas upgrade failed"
       else
         echo "ℹ️  $mas_n App Store update(s) waiting; installing needs passwordless sudo for $mas_bin (see FLEET_UPDATER.md)."
       fi
@@ -101,6 +108,7 @@ update_mac() {
 cat <<EOF
 
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:\$PATH"
+export HOMEBREW_NO_ENV_HINTS=1
 
 echo ""
 echo "🍺 Updating Homebrew..."

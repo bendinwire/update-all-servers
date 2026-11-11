@@ -108,6 +108,7 @@ ORDER=(
 )
 
 typeset -a ISSUE_SUMMARY
+OK_N=0; WARN_N=0; FAIL_N=0; ASLEEP_N=0; SKIP_N=0
 
 for name in "${ORDER[@]}"; do
   host="${HOSTS[$name]}"
@@ -130,6 +131,7 @@ for name in "${ORDER[@]}"; do
     if [[ ! "$answer" =~ '^[Yy]' ]]; then
       echo "⏭️  Skipped $name."
       ISSUE_SUMMARY+=("⏭️  $name — skipped")
+      SKIP_N=$((SKIP_N+1))
       continue
     fi
   fi
@@ -142,6 +144,7 @@ for name in "${ORDER[@]}"; do
   run_ssh_timed "$SSH_COMMAND_TIMEOUT" "$host" "$cmd" 2>&1 | tee "$TMPLOG"
   ssh_ok=${pipestatus[1]}
 
+  host_failed=false
   if [[ $ssh_ok -eq 0 ]]; then
     echo "✅ Finished updating $name"
     check_disk_usage "$host" 2>&1 | tee -a "$TMPLOG"
@@ -150,68 +153,112 @@ for name in "${ORDER[@]}"; do
     # machine powered off. Not a script failure; report it softly.
     echo "💤 $name unreachable (asleep or powered off)"
     ISSUE_SUMMARY+=("💤  $name — unreachable (asleep/off)")
+    ASLEEP_N=$((ASLEEP_N+1))
     rm -f "$TMPLOG"
     continue
   else
     big_error "Failed updating $name ($host)"
-    ISSUE_SUMMARY+=("🚨  $name — update failed (see full log)")
+    host_failed=true
   fi
 
-  # Collect notable lines for summary
-  local host_issues=()
-  local in_storage_warn=false
+  # Boil this host's output down to ONE summary line listing its problems.
+  # Flagged lines are cleaned of banner "#" / emoji prefixes, banner titles
+  # ("OH MY ZSH WARNING", "ERROR") are dropped, and repeats are collapsed.
+  host_issues=()
+  disk_level="" disk_free="" disk_used=""
   while IFS= read -r line; do
-    if [[ "$line" =~ (STORAGE WARNING|CRITICAL STORAGE) ]]; then
-      in_storage_warn=true
-      host_issues+=("      $line")
-    elif $in_storage_warn && [[ "$line" =~ (FREE:|USED:) ]]; then
-      host_issues+=("      $line")
-    elif [[ "$line" =~ '#{10,}' ]]; then
-      in_storage_warn=false
-    elif [[ "$line" =~ (⚠️|🚨|\ failed|Failed|Command Line Tools) ]]; then
-      host_issues+=("      $line")
+    if [[ "$line" == *"CRITICAL STORAGE"* ]]; then
+      disk_level=critical
+    elif [[ "$line" == *"STORAGE WARNING"* ]]; then
+      [[ -n $disk_level ]] || disk_level=low
+    elif [[ -n $disk_level && "$line" =~ 'FREE: +([^ ]+)' ]]; then
+      disk_free=$match[1]
+    elif [[ -n $disk_level && "$line" =~ 'USED: +([^ ]+)' ]]; then
+      disk_used=$match[1]
+    elif [[ "$line" =~ '\* Label: (.*Command Line Tools.*)' ]]; then
+      host_issues+=("CLT update available: $match[1]")
+    elif [[ "$line" == *"Command Line Tools"* ]]; then
+      :   # the "Title:" line of the same softwareupdate item
+    elif [[ "$line" =~ '(⚠️|🚨| failed|Failed)' ]]; then
+      clean=$(print -r -- "$line" | sed -E 's/^[#[:space:]]*//; s/^(⚠️|🚨)+[[:space:]]*//; s/[[:space:]]+$//')
+      [[ -z "$clean" || "$clean" =~ '^[A-Z ]*(WARNING|ERROR)$' ]] && continue
+      (( ${host_issues[(Ie)$clean]} )) || host_issues+=("$clean")
     fi
-  done < "$TMPLOG"
-  rm -f "$TMPLOG"
+  done < <(sed $'s/\e\\[[0-9;]*m//g' "$TMPLOG")
 
-  if [[ ${#host_issues[@]} -gt 0 ]]; then
-    ISSUE_SUMMARY+=("⚠️  $name:")
-    ISSUE_SUMMARY+=("${host_issues[@]}")
+  if [[ -n $disk_level ]]; then
+    disk="low disk: ${disk_free:-?} free, ${disk_used:-?} used"
+    [[ $disk_level == critical ]] && disk="CRITICAL disk: ${disk_free:-?} free, ${disk_used:-?} used"
+    host_issues=("$disk" "${host_issues[@]}")
   fi
+
+  if $host_failed; then
+    if [[ $ssh_ok -eq 124 ]]; then
+      host_issues=("timed out after $((SSH_COMMAND_TIMEOUT/60)) min" "${host_issues[@]}")
+    elif [[ ${#host_issues[@]} -eq 0 ]]; then
+      last=$(grep -v '^[[:space:]]*$' "$TMPLOG" | tail -1 | cut -c1-120)
+      host_issues=("exit $ssh_ok: ${last:-no output}")
+    fi
+    ISSUE_SUMMARY+=("🚨  $name — update failed: ${(j:; :)host_issues}")
+    FAIL_N=$((FAIL_N+1))
+  elif [[ ${#host_issues[@]} -gt 0 ]]; then
+    ISSUE_SUMMARY+=("⚠️  $name — ${(j:; :)host_issues}")
+    WARN_N=$((WARN_N+1))
+  else
+    OK_N=$((OK_N+1))
+  fi
+  rm -f "$TMPLOG"
 done
 
 echo
 echo "🎉 All updates complete."
 
-# Build summary block
+# Build summary block: a tally line, then one line per host with a problem.
+TALLY="$OK_N OK"
+(( FAIL_N ))   && TALLY+=" · $FAIL_N failed"
+(( WARN_N ))   && TALLY+=" · $WARN_N with problems"
+(( ASLEEP_N )) && TALLY+=" · $ASLEEP_N asleep/off"
+(( SKIP_N ))   && TALLY+=" · $SKIP_N skipped"
+
 SUMMARY_LINES=()
-SUMMARY_LINES+=("============================================================")
-SUMMARY_LINES+=(" 🗓  $(date '+%A %b %d %Y at %I:%M %p')")
-SUMMARY_LINES+=("============================================================")
-SUMMARY_LINES+=(" 📋 SUMMARY")
-SUMMARY_LINES+=("============================================================")
+SUMMARY_LINES+=("🗓  $(date '+%a %b %d %Y, %I:%M %p') — $TALLY")
+SUMMARY_LINES+=("")
 if [[ ${#ISSUE_SUMMARY[@]} -eq 0 ]]; then
-  SUMMARY_LINES+=(" ✅ All hosts updated cleanly.")
+  SUMMARY_LINES+=("✅  All hosts updated cleanly.")
 else
-  for line in "${ISSUE_SUMMARY[@]}"; do
-    SUMMARY_LINES+=("$line")
+  # Failures first, then problems, then asleep/skipped.
+  for prefix in "🚨" "⚠️" "💤" "⏭️"; do
+    for line in "${ISSUE_SUMMARY[@]}"; do
+      [[ "$line" == "$prefix"* ]] && SUMMARY_LINES+=("$line")
+    done
   done
 fi
-SUMMARY_LINES+=("============================================================")
+
+# Email subject says at a glance whether anything needs attention.
+if (( FAIL_N + WARN_N )); then
+  SUBJ_STATUS="$((FAIL_N + WARN_N)) need attention"
+elif (( ASLEEP_N + SKIP_N )); then
+  SUBJ_STATUS="OK ($((ASLEEP_N + SKIP_N)) not reached)"
+else
+  SUBJ_STATUS="all OK"
+fi
 
 # Print summary to terminal
 echo ""
 for line in "${SUMMARY_LINES[@]}"; do echo "$line"; done
 
 # Write to log file: summary first, then full run output
-mkdir -p "$HOME/logs"
+# Plain-text copy of this run (colour codes stripped) for the log and the email.
+RUN_TXT=$(mktemp -t update-run-txt)
+sed $'s/\e\\[[0-9;]*m//g' "$RUN_LOG" > "$RUN_TXT"
+
 ENTRY=$(mktemp -t update-entry)
 {
   for line in "${SUMMARY_LINES[@]}"; do echo "$line"; done
   echo ""
   echo "--- FULL OUTPUT ---"
   echo ""
-  cat "$RUN_LOG"
+  cat "$RUN_TXT"
   echo ""
 } > "$ENTRY"
 
@@ -224,20 +271,35 @@ else
 fi
 rm -f "$ENTRY" "$RUN_LOG"
 
-# Send email on --all runs
+# Send email on --all runs: the short summary is the body, this run's full
+# output rides along as a text attachment.
 if $UPDATE_ALL; then
-  SUMMARY_TEXT="${(j:\n:)SUMMARY_LINES}"
+  BOUNDARY="update-report-$$-$RANDOM"
+  ATTACH_NAME="update-log-$(date '+%Y-%m-%d-%H%M').txt"
 
   {
-    echo "Subject: 🖥️ Weekly Update Report — $(date '+%A %b %d')"
+    echo "Subject: 🖥️ Fleet updates $(date '+%a %b %d %I:%M %p') — $SUBJ_STATUS"
     echo "To: $EMAIL_TO"
     echo "From: $EMAIL_FROM"
+    echo "MIME-Version: 1.0"
+    echo "Content-Type: multipart/mixed; boundary=\"$BOUNDARY\""
+    echo ""
+    echo "--$BOUNDARY"
     echo "Content-Type: text/plain; charset=UTF-8"
+    echo "Content-Transfer-Encoding: 8bit"
     echo ""
-    echo "$SUMMARY_TEXT"
+    for line in "${SUMMARY_LINES[@]}"; do echo "$line"; done
     echo ""
-    echo "FULL LOG"
-    echo "========"
-    head -500 "$LOG_FILE"
+    echo "Full output attached. History: $LOG_FILE"
+    echo ""
+    echo "--$BOUNDARY"
+    echo "Content-Type: text/plain; charset=UTF-8; name=\"$ATTACH_NAME\""
+    echo "Content-Disposition: attachment; filename=\"$ATTACH_NAME\""
+    echo "Content-Transfer-Encoding: base64"
+    echo ""
+    base64 < "$RUN_TXT" | fold -w 76
+    echo ""
+    echo "--$BOUNDARY--"
   } | /opt/homebrew/bin/msmtp "$EMAIL_TO" 2>&1 && echo "📧 Summary emailed." || echo "⚠️  Email failed."
 fi
+rm -f "$RUN_TXT"

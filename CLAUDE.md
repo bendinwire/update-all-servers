@@ -29,7 +29,11 @@ Full write-up (schedule, behavior, gotchas, host list):
   `update_mac`). Keep them excluded unless asked otherwise.
 - The per-host **summary flags any output line** matching
   `⚠️|🚨|failed|Failed|Command Line Tools` (in `update_all_servers.zsh`). Don't
-  emit those substrings in status lines unless you want them flagged.
+  emit those substrings in status lines unless you want them flagged. Flagged
+  lines are collapsed to **one summary line per host** (banner `#`/emoji and
+  all-caps banner titles stripped, repeats dropped), so a flagged line should
+  read well on its own. The email body is only that summary; the full run
+  output goes as a `.txt` attachment.
 - **Test module output before committing.** The `update_*` functions emit a
   script *string* (heredoc) that's sent over SSH — mind heredoc escaping
   (`\$`, `\*`). Exercise the logic with sample data locally first.
