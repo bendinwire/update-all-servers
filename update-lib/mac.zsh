@@ -91,10 +91,30 @@ if command -v brew >/dev/null 2>&1; then
       mas_quiet </tmp/mas-outdated.log
       mas_bin=$(command -v mas)
       if sudo -n -l "$mas_bin" upgrade >/dev/null 2>&1; then
-        sudo -n "$mas_bin" upgrade >/tmp/mas-upgrade.log 2>&1
-        mas_up_rc=$?
+        # Watchdog: with the App Store signed out, `mas upgrade` sits behind a
+        # "Sign in to download" dialog forever (Mac Mini, 2026-12-02/03: the
+        # whole host hit the 15-min ssh timeout and mas kept running for 2 h).
+        # macOS has no `timeout`, so perl's alarm survives the exec into sudo
+        # and should end it after 5 min. In case sudo swallows that signal, we
+        # also stop waiting at 5.5 min and leave it detached. Poll with ps, not
+        # kill -0: the process is root's, so kill -0 fails with EPERM.
+        nohup perl -e 'alarm shift; exec @ARGV' 300 sudo -n "$mas_bin" upgrade </dev/null >/tmp/mas-upgrade.log 2>&1 &
+        mas_pid=$!
+        mas_waited=0
+        while ps -p "$mas_pid" >/dev/null 2>&1 && [ "$mas_waited" -lt 330 ]; do
+          sleep 5; mas_waited=$((mas_waited+5))
+        done
+        if ps -p "$mas_pid" >/dev/null 2>&1; then
+          mas_up_rc=124
+        else
+          wait "$mas_pid"; mas_up_rc=$?
+        fi
         mas_quiet </tmp/mas-upgrade.log
-        [ "$mas_up_rc" -eq 0 ] || echo "⚠️ mas upgrade failed"
+        if [ "$mas_up_rc" -eq 124 ] || [ "$mas_up_rc" -eq 142 ] || [ "$mas_up_rc" -eq 14 ]; then
+          echo "⚠️ mas upgrade hung for 5 min and was stopped (App Store signed out? check for a sign-in dialog)"
+        elif [ "$mas_up_rc" -ne 0 ]; then
+          echo "⚠️ mas upgrade failed"
+        fi
       else
         echo "ℹ️  $mas_n App Store update(s) waiting; installing needs passwordless sudo for $mas_bin (see FLEET_UPDATER.md)."
       fi
