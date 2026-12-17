@@ -98,22 +98,37 @@ if command -v brew >/dev/null 2>&1; then
         # and should end it after 5 min. In case sudo swallows that signal, we
         # also stop waiting at 5.5 min and leave it detached. Poll with ps, not
         # kill -0: the process is root's, so kill -0 fails with EPERM.
-        nohup perl -e 'alarm shift; exec @ARGV' 300 sudo -n "$mas_bin" upgrade </dev/null >/tmp/mas-upgrade.log 2>&1 &
-        mas_pid=$!
-        mas_waited=0
-        while ps -p "$mas_pid" >/dev/null 2>&1 && [ "$mas_waited" -lt 330 ]; do
-          sleep 5; mas_waited=$((mas_waited+5))
-        done
-        if ps -p "$mas_pid" >/dev/null 2>&1; then
-          mas_up_rc=124
-        else
-          wait "$mas_pid"; mas_up_rc=$?
+        mas_run() {
+          nohup perl -e 'alarm shift; exec @ARGV' 300 sudo -n "$mas_bin" upgrade </dev/null >/tmp/mas-upgrade.log 2>&1 &
+          mas_pid=$!
+          mas_waited=0
+          while ps -p "$mas_pid" >/dev/null 2>&1 && [ "$mas_waited" -lt 330 ]; do
+            sleep 5; mas_waited=$((mas_waited+5))
+          done
+          if ps -p "$mas_pid" >/dev/null 2>&1; then
+            mas_up_rc=124
+          else
+            wait "$mas_pid"; mas_up_rc=$?
+          fi
+        }
+        mas_hung() { [ "$mas_up_rc" -eq 124 ] || [ "$mas_up_rc" -eq 142 ] || [ "$mas_up_rc" -eq 14 ]; }
+        mas_run
+        # mas sometimes exits nonzero mid-download with no message at all
+        # (MBA13 2026-12-16, Elsa MBA several times since 2026-11) and the
+        # next run installs the same update fine. So retry once before
+        # reporting, and put the exit code and last line in the report.
+        if [ "$mas_up_rc" -ne 0 ] && ! mas_hung; then
+          mas_first_rc=$mas_up_rc
+          sleep 10
+          mas_run
+          [ "$mas_up_rc" -eq 0 ] && echo "ℹ️  mas upgrade exited $mas_first_rc on the first try; the retry worked."
         fi
         mas_quiet </tmp/mas-upgrade.log
-        if [ "$mas_up_rc" -eq 124 ] || [ "$mas_up_rc" -eq 142 ] || [ "$mas_up_rc" -eq 14 ]; then
+        if mas_hung; then
           echo "⚠️ mas upgrade hung for 5 min and was stopped (App Store signed out? check for a sign-in dialog)"
         elif [ "$mas_up_rc" -ne 0 ]; then
-          echo "⚠️ mas upgrade failed"
+          mas_last=$(mas_quiet </tmp/mas-upgrade.log | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-120)
+          echo "⚠️ mas upgrade failed twice (exit $mas_up_rc): ${mas_last:-no output}"
         fi
       else
         echo "ℹ️  $mas_n App Store update(s) waiting; installing needs passwordless sudo for $mas_bin (see FLEET_UPDATER.md)."
@@ -129,6 +144,12 @@ cat <<EOF
 
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:\$PATH"
 export HOMEBREW_NO_ENV_HINTS=1
+# Hold the Mac awake for this whole session. A sleeping Mac answers ssh in a
+# ~45 s dark wake (Bonjour sleep proxy / USB wake), then goes back to sleep
+# mid-run and the session dies with "Timeout, server ... not responding"
+# (iMac Pro, sleep=1 min, 2026-12-10 and 12-16). -s holds it on AC power, -i on
+# battery while awake; -w ends the assertion when this shell exits.
+caffeinate -i -s -w \$\$ >/dev/null 2>&1 &
 
 echo ""
 echo "🍺 Updating Homebrew..."

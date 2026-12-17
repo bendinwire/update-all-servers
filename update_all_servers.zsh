@@ -156,6 +156,15 @@ for name in "${ORDER[@]}"; do
     ASLEEP_N=$((ASLEEP_N+1))
     rm -f "$TMPLOG"
     continue
+  elif [[ $ssh_ok -eq 255 ]] && grep -qE '^Timeout, server .* not responding' "$TMPLOG"; then
+    # Connected, then the host stopped answering keepalives: it went to
+    # sleep (or lost the network) mid-run. Typically a sleeping Mac that
+    # answered in a dark wake. Not a script failure.
+    echo "💤 $name went to sleep mid-run (stopped responding)"
+    ISSUE_SUMMARY+=("💤  $name — went to sleep mid-run")
+    ASLEEP_N=$((ASLEEP_N+1))
+    rm -f "$TMPLOG"
+    continue
   else
     big_error "Failed updating $name ($host)"
     host_failed=true
