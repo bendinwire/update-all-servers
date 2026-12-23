@@ -51,7 +51,6 @@ HOSTS=(
 
   "QTPi"           "$HOST_QTPI"
   "PoolPi"         "$HOST_POOLPI"
-  "ChickenPi"      "$HOST_CHICKENPI"
   "GatePi"         "$HOST_GATEPI"
 )
 
@@ -81,10 +80,6 @@ $(update_ohmyzsh_linux)"
 $(update_ohmyzsh_linux)
 $(update_docker_host)"
 
-  "ChickenPi"      "$(update_linux)
-$(update_ohmyzsh_linux)
-$(restart_pm2_all "ChickenPi")"
-
   "GatePi"         "$(update_linux)
 $(update_ohmyzsh_linux)
 $(restart_pm2_all "GatePi")"
@@ -103,7 +98,6 @@ ORDER=(
   "Beelink Plex"
   "QTPi"
   "PoolPi"
-  "ChickenPi"
   "GatePi"
 )
 

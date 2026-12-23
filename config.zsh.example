@@ -17,7 +17,6 @@ HOST_BEELINK="user@1.2.3.4 -p 22222"
 # ── Raspberry Pis ──────────────────────────────────────────────────────
 HOST_QTPI="qtpi.local"
 HOST_POOLPI="poolpi.local"
-HOST_CHICKENPI="chickenpi.local"
 HOST_GATEPI="gate.local"
 
 # ── Docker Compose search paths (checked on docker hosts) ──────────────
